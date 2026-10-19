@@ -136,6 +136,8 @@ celerybeat.pid
 *.aof
 *.pid
 
+*.pdf
+
 # RabbitMQ
 mnesia/
 rabbitmq/

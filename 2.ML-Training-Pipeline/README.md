@@ -9,6 +9,8 @@ Automated retraining for the Auto MPG multiple linear regression model from [`1.
 
 Once you approve the model, it is deployed to a **SageMaker Serverless Inference endpoint**.
 
+> **New to this project?** [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) walks through the whole thing in your own AWS account step by step, from installing the tools to getting a prediction and cleaning up.
+
 ## Architecture
 
 ![Architecture diagram](docs/architecture.png)
@@ -87,6 +89,8 @@ aws service-quotas get-service-quota --service-code sagemaker \
 Without it, the Train step fails with `ResourceLimitExceeded`. That's why the pipeline currently trains inside the processing job; see the note under [Architecture](#architecture). To use a different training instance type, change the `TrainingInstanceType` default in `pipeline/build_pipeline.py` and re-run the upsert. Pick a type whose training quota you've been granted.
 
 ## Deployment
+
+This is the short version. For a step-by-step guide, see [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
 
 > **Requirements:** Node (see `.nvmrc`), Poetry, AWS CLI with a profile for the target account.
 

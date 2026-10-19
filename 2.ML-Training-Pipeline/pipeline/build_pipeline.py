@@ -47,7 +47,7 @@ SKLEARN_VERSION = "1.2-1"
 # TEMPORARY: train inside the Preprocess processing job (ml.t3.medium) because this
 # account has no SageMaker training-job quota yet. Set to False to restore the
 # separate Train step (SageMaker Training job) once the quota is approved.
-TRAIN_IN_PROCESSING_JOB = True
+TRAIN_IN_PROCESSING_JOB = False
 
 DEFAULT_R2_THRESHOLD = 0.80
 DEFAULT_RMSE_THRESHOLD = 3.5
