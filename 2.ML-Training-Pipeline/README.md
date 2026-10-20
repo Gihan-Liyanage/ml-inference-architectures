@@ -7,7 +7,7 @@ Automated retraining for the Auto MPG multiple linear regression model from [`1.
 3. Gate it on R² / RMSE thresholds.
 4. Register it in the SageMaker Model Registry, where it waits for **manual approval**.
 
-Once you approve the model, it is deployed to a **SageMaker Serverless Inference endpoint**.
+Once you approve the model, it is deployed to a **SageMaker Serverless Inference endpoint**, which a `predict` Lambda exposes as `POST /predict` on an HTTP API.
 
 > **New to this project?** [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) walks through the whole thing in your own AWS account step by step, from installing the tools to getting a prediction and cleaning up.
 
@@ -36,6 +36,8 @@ SageMaker Pipeline "mpg-training-<stage>"
 SageMaker Model Registry: group "mpg-linear-regression-<stage>"
    ├─ PendingManualApproval ─▶ SNS email "waiting for approval"
    └─ Approved (by you) ─────▶ Lambda deployModel ─▶ Serverless endpoint "mpg-<stage>-serverless"
+                                                              ▲
+HTTPS POST /predict ─▶ HTTP API ─▶ Lambda predict ─ InvokeEndpoint ┘
 
 Any failed pipeline execution ─▶ SNS email
 ```
@@ -74,6 +76,7 @@ The pipeline steps share one code bundle in [`pipeline/code/`](pipeline/code):
 | 12 | **`mpg.csv` is vendored in `seed-data/`** | Project 1's `scripts/` folder is gitignored, so the dataset is copied here to make the tests and the split script work from a clean clone. |
 | 13 | **CI/CD with GitHub Actions + OIDC; one workflow runs `sls deploy` then `build_pipeline.py`** | The repo already lives on GitHub, so there's no second CI system to run. OIDC gives short-lived AWS credentials, with no stored keys. The order matters: the pipeline upsert reads the bucket and role from the stack that `sls deploy` just created or updated. The upsert is idempotent, so running it on every deploy is safe. |
 | 14 | **Temporary: train inside the Preprocess processing job** (`TRAIN_IN_PROCESSING_JOB`) | New accounts start with a SageMaker training-job quota of 0 for every instance type, and `ml.t3.medium` isn't offered for training at all. The processing quota is already 4 × `ml.t3.medium`, which is plenty for 392 rows. The model artifact keeps the Training-job layout, so switching back is a one-line change. The cost of this mode: no Training-job entry or training metrics in Studio while it's on. |
+| 15 | **A `predict` Lambda behind a public HTTP API calls the endpoint** | Gives callers a plain HTTPS URL, like project 1, without AWS credentials or SigV4 signing. The Lambda validates the body first and returns a 400 that names the bad field, because the SKLearn container answers any bad input with a generic HTML 500. The API has no auth, so anyone with the URL can call it. Cost and load are capped by the endpoint's `MaxConcurrency` of 5. Add an authorizer or API key before sharing the URL widely. |
 
 ## Service quotas
 
@@ -185,6 +188,26 @@ aws sagemaker describe-endpoint --endpoint-name mpg-dev-serverless \
 
 ## Invoke the endpoint
 
+### Through the HTTP API
+
+`sls deploy` prints the API URL under `endpoints:`. To look it up again, run `npx sls info --stage dev --aws-profile codewave`.
+
+```bash
+curl -s -X POST https://<api-id>.execute-api.eu-west-1.amazonaws.com/predict \
+  -H "Content-Type: application/json" \
+  -d '{"displacement":140,"horsepower":90,"weight":2264,"acceleration":15.5,"model_year":76,"origin":"usa"}'
+# {"predicted_mpg": [25.3...]}
+```
+
+| Status | Meaning |
+|---|---|
+| 200 | `{"predicted_mpg": [...]}`, one value per input object |
+| 400 | Invalid JSON, a missing or null field, or a wrong type. The message names the field. At most 100 objects per request. |
+| 502 | The model rejected the input, usually a `model_year` or `origin` it never saw in training. Details are in `/aws/sagemaker/Endpoints/mpg-<stage>-serverless`. |
+| 503 | No model has been approved and deployed yet. |
+
+### Directly, with IAM credentials
+
 ```bash
 aws sagemaker-runtime invoke-endpoint --endpoint-name mpg-dev-serverless \
   --content-type application/json --cli-binary-format raw-in-base64-out \
@@ -193,7 +216,7 @@ aws sagemaker-runtime invoke-endpoint --endpoint-name mpg-dev-serverless \
 # {"predicted_mpg": [25.3...]}
 ```
 
-The body can also be a list of such objects, which returns one prediction each. The endpoint is reachable with IAM (SigV4) credentials only. A public HTTPS API in front of it (API Gateway → `InvokeEndpoint`) isn't part of this project yet. Serverless endpoints scale to zero, so the first request after idle has a cold start of a few seconds.
+The body can also be a list of such objects, which returns one prediction each. Calling the endpoint directly needs IAM (SigV4) credentials. Serverless endpoints scale to zero, so the first request after idle has a cold start of a few seconds.
 
 ## Troubleshooting
 
@@ -210,5 +233,5 @@ poetry run pytest
 The suite covers:
 - The scripts end to end on the notebook's split, which should reproduce R² ≈ 0.827 and RMSE ≈ 2.95.
 - The inference handlers.
-- Both Lambdas, with stubbed SageMaker calls.
+- All three Lambdas, with stubbed SageMaker calls.
 - The compiled pipeline definition, generated offline with `moto`. No AWS calls are made.

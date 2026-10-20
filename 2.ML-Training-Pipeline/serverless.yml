@@ -47,6 +47,10 @@ provider:
           Resource: arn:aws:sagemaker:${aws:region}:${aws:accountId}:model-package/${self:custom.modelPackageGroupName}/*
         - Effect: Allow
           Action:
+            - sagemaker:InvokeEndpoint
+          Resource: arn:aws:sagemaker:${aws:region}:${aws:accountId}:endpoint/${self:custom.endpointName}
+        - Effect: Allow
+          Action:
             - iam:PassRole
           Resource: !GetAtt SageMakerExecutionRole.Arn
           Condition:
@@ -122,6 +126,17 @@ functions:
             maximumEventAge: 3600
             maximumRetryAttempts: 3
           deadLetterQueueArn: !GetAtt FailedEventsQueue.Arn
+
+  predict:
+    handler: functions/predict.handler
+    # HTTP API integrations time out at 30 s; leave room for a serverless cold start.
+    timeout: 29
+    environment:
+      ENDPOINT_NAME: ${self:custom.endpointName}
+    events:
+      - httpApi:
+          path: /predict
+          method: post
 
 resources:
   Resources:

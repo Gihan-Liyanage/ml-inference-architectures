@@ -11,8 +11,8 @@ Both projects serve the same model: a scikit-learn multiple linear regression th
 | **Quality gate** | None | R² ≥ 0.80 and RMSE ≤ 3.5, then manual approval in the Model Registry |
 | **Model storage** | `joblib` file uploaded by hand to `s3://codewave-<stage>-ml-models` | Versioned in the SageMaker Model Registry (`mpg-linear-regression-<stage>`) |
 | **Serving** | Lambda container image (arm64) loading the model from S3 | SageMaker Serverless Inference endpoint (`mpg-<stage>-serverless`) |
-| **API access** | Public HTTP API (API Gateway) | IAM-authenticated `InvokeEndpoint` (SigV4) |
-| **Key AWS services** | API Gateway, Lambda, ECR, S3, CloudWatch | S3, EventBridge, Lambda, SageMaker Pipelines + Model Registry + Serverless Inference, SNS, SQS, CloudWatch |
+| **API access** | Public HTTP API (API Gateway) | Public HTTP API (API Gateway → `predict` Lambda → `InvokeEndpoint`), or IAM-authenticated `InvokeEndpoint` (SigV4) |
+| **Key AWS services** | API Gateway, Lambda, ECR, S3, CloudWatch | S3, EventBridge, Lambda, API Gateway, SageMaker Pipelines + Model Registry + Serverless Inference, SNS, SQS, CloudWatch |
 | **Notifications** | — | Email (SNS) when a model awaits approval or a run fails |
 | **Infrastructure as code** | Serverless Framework (`serverless.yml`) | Serverless Framework + `build_pipeline.py` (SageMaker SDK) |
 | **CI/CD** | — | GitHub Actions with OIDC: tests on PRs, deploy on push to `development` |

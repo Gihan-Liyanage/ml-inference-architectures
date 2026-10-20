@@ -112,6 +112,20 @@ Resources:
                     iam:PassedToService:
                       - lambda.amazonaws.com
                       - sagemaker.amazonaws.com
+              - Sid: HttpApi  # predict function's HTTP API; API ids are random, so not scoped by name
+                Effect: Allow
+                Action:
+                  - apigateway:GET
+                  - apigateway:POST
+                  - apigateway:PUT
+                  - apigateway:PATCH
+                  - apigateway:DELETE
+                  - apigateway:TagResource
+                  - apigateway:UntagResource
+                Resource:
+                  - !Sub arn:aws:apigateway:${AWS::Region}::/apis
+                  - !Sub arn:aws:apigateway:${AWS::Region}::/apis/*
+                  - !Sub arn:aws:apigateway:${AWS::Region}::/tags/*
               - Sid: Events
                 Effect: Allow
                 Action: events:*

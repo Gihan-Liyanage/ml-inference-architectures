@@ -1,8 +1,14 @@
+import base64
+import io
+import json
+
 import boto3
 import pytest
+from botocore.exceptions import ClientError
+from botocore.response import StreamingBody
 from botocore.stub import ANY, Stubber
 
-from functions import deploy_model, start_pipeline
+from functions import deploy_model, predict, start_pipeline
 
 S3_EVENT = {
     "detail-type": "Object Created",
@@ -157,3 +163,103 @@ def test_deploy_ignores_other_events(sagemaker_stub, override):
     event = {**APPROVED_EVENT, "detail": {**APPROVED_EVENT["detail"], **override}}
 
     assert deploy_model.handler(event, None) == {"status": "ignored"}
+
+
+# --- predict
+
+CAR = {"displacement": 140, "horsepower": 90, "weight": 2264, "acceleration": 15.5, "model_year": 76, "origin": "usa"}
+
+
+def _http_event(body) -> dict:
+    return {"body": body if isinstance(body, str) else json.dumps(body), "isBase64Encoded": False}
+
+
+@pytest.fixture
+def runtime_stub(monkeypatch):
+    client = boto3.client("sagemaker-runtime", region_name="eu-west-1")
+    with Stubber(client) as stubber:
+        monkeypatch.setattr(predict, "_runtime_client", client)
+        yield stubber
+        stubber.assert_no_pending_responses()
+
+
+def _endpoint_body(payload: dict) -> StreamingBody:
+    raw = json.dumps(payload).encode()
+    return StreamingBody(io.BytesIO(raw), len(raw))
+
+
+def test_predict_fields_match_model_features():
+    from common import FEATURES
+
+    assert set(predict.FIELDS) == set(FEATURES)
+
+
+def test_predict_forwards_records_and_returns_predictions(runtime_stub):
+    runtime_stub.add_response(
+        "invoke_endpoint",
+        {"Body": _endpoint_body({"predicted_mpg": [25.3]}), "ContentType": "application/json"},
+        {
+            "EndpointName": "mpg-test-serverless",
+            "ContentType": "application/json",
+            "Accept": "application/json",
+            "Body": json.dumps([CAR]),
+        },
+    )
+
+    response = predict.handler(_http_event(CAR), None)
+
+    assert response["statusCode"] == 200
+    assert json.loads(response["body"]) == {"predicted_mpg": [25.3]}
+
+
+def test_predict_decodes_base64_body(runtime_stub):
+    runtime_stub.add_response(
+        "invoke_endpoint",
+        {"Body": _endpoint_body({"predicted_mpg": [25.3, 30.1]})},
+        {"EndpointName": ANY, "ContentType": ANY, "Accept": ANY, "Body": json.dumps([CAR, CAR])},
+    )
+    event = {"body": base64.b64encode(json.dumps([CAR, CAR]).encode()).decode(), "isBase64Encoded": True}
+
+    assert predict.handler(event, None)["statusCode"] == 200
+
+
+@pytest.mark.parametrize(
+    "body, fragment",
+    [
+        ("not json", "valid JSON"),
+        ([], "non-empty"),
+        ([1], "JSON object"),
+        ({k: v for k, v in CAR.items() if k != "model_year"}, "['model_year']"),
+        ({**CAR, "origin": None}, "['origin']"),
+        ({**CAR, "weight": "heavy"}, "weight must be a number"),
+        ({**CAR, "horsepower": True}, "horsepower must be a number"),
+        ({**CAR, "origin": 1}, "origin must be a string"),
+        ([CAR, {}], "record 1"),
+        ([CAR] * 101, "At most 100"),
+    ],
+)
+def test_predict_rejects_invalid_bodies_without_calling_endpoint(runtime_stub, body, fragment):
+    response = predict.handler(_http_event(body), None)
+
+    assert response["statusCode"] == 400
+    assert fragment in json.loads(response["body"])["message"]
+
+
+@pytest.mark.parametrize(
+    "code, message, status",
+    [
+        ("ModelError", "Received server error (500) from model", 502),
+        ("ValidationException", "Endpoint mpg-test-serverless of account 123456789012 not found.", 503),
+    ],
+)
+def test_predict_maps_endpoint_errors(runtime_stub, code, message, status):
+    runtime_stub.add_client_error("invoke_endpoint", service_error_code=code, service_message=message)
+
+    assert predict.handler(_http_event(CAR), None)["statusCode"] == status
+
+
+def test_predict_raises_unexpected_errors(runtime_stub):
+    runtime_stub.add_client_error("invoke_endpoint", service_error_code="ThrottlingException")
+
+    with pytest.raises(ClientError):
+        predict.handler(_http_event(CAR), None)

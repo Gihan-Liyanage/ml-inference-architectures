@@ -10,7 +10,7 @@ This guide takes you from a fresh clone to a deployed model that answers predict
 1. You upload a CSV of car data to an S3 bucket.
 2. The upload starts a SageMaker pipeline that trains a model to predict fuel efficiency (`mpg`) and scores it on a fixed test set.
 3. If the scores are good enough, the model is registered and AWS emails you asking for approval.
-4. You approve it, and it is deployed to an endpoint you can send predictions to.
+4. You approve it, and it is deployed to an endpoint. A small Lambda function puts a public web address (`POST /predict`) in front of it, so you can get predictions with `curl`.
 
 ## 0. Install the tools
 
@@ -113,7 +113,7 @@ Replace the email address with your own. AWS sends approval and failure notifica
 npx sls deploy --stage $STAGE --param="alertEmail=you@example.com"
 ```
 
-This takes 2–4 minutes and creates the S3 bucket, IAM roles, two Lambda functions, EventBridge rules, an SNS topic and an SQS queue. It ends with a list of outputs. You may see a warning that `python3.12` isn't a known runtime; you can ignore it.
+This takes 2–4 minutes and creates the S3 bucket, IAM roles, three Lambda functions, an HTTP API, EventBridge rules, an SNS topic and an SQS queue. It ends with a list of outputs. Under `endpoints:` you'll see a URL ending in `/predict`; you use it in step 9. You may see a warning that `python3.12` isn't a known runtime; you can ignore it.
 
 **Check your inbox now.** AWS sends an "AWS Notification - Subscription Confirmation" email. Click **Confirm subscription**, or you won't get any notifications later.
 
@@ -195,6 +195,39 @@ aws sagemaker describe-endpoint --endpoint-name mpg-$STAGE-serverless --query En
 
 ## 9. Get a prediction
 
+Find your API URL (shown under `endpoints:`) and save it:
+
+```bash
+npx sls info --stage $STAGE
+export API_URL=https://<api-id>.execute-api.eu-west-1.amazonaws.com/predict
+```
+
+Send it a car:
+
+```bash
+curl -s -X POST $API_URL \
+  -H "Content-Type: application/json" \
+  -d '{
+    "displacement": 140,
+    "horsepower": 90,
+    "weight": 2264,
+    "acceleration": 15.5,
+    "model_year": 76,
+    "origin": "usa"
+  }'
+```
+
+You should see something like `{"predicted_mpg": [25.3...]}`. The first request after the endpoint has been idle can take a few seconds (cold start). To score several cars at once, send a list of objects (up to 100). You get one prediction per car.
+
+All six fields are required. `model_year` is the last two digits of the year (70–82 in the dataset), and `origin` is `usa`, `europe` or `japan`. If a field is missing or has the wrong type, you get a `400` response that names it.
+
+> The URL is public: anyone who has it can call it. That's fine for trying things out. [Step 10](#10-clean-up-optional) removes it.
+
+<details>
+<summary>Alternative: call the SageMaker endpoint directly with the AWS CLI</summary>
+
+This skips the Lambda and needs AWS credentials. A bad field returns a generic `500 Internal Server Error` here instead of a `400`.
+
 ```bash
 aws sagemaker-runtime invoke-endpoint \
   --endpoint-name mpg-$STAGE-serverless \
@@ -211,9 +244,7 @@ aws sagemaker-runtime invoke-endpoint \
   out.json && cat out.json
 ```
 
-You should see something like `{"predicted_mpg": [25.3...]}`. The first request after the endpoint has been idle can take a few seconds (cold start).
-
-All six fields are required. `model_year` is the last two digits of the year (70–82 in the dataset), and `origin` is `usa`, `europe` or `japan`. A missing field returns a generic `500 Internal Server Error`; the endpoint's CloudWatch logs show which field is missing.
+</details>
 
 **Try a retrain:** upload the training file again (step 6). A new model version is registered. Approving it swaps the endpoint to the new model with no downtime.
 
@@ -237,7 +268,7 @@ aws sagemaker delete-model-package-group --model-package-group-name mpg-linear-r
 # 3. The pipeline
 aws sagemaker delete-pipeline --pipeline-name mpg-training-$STAGE
 
-# 4. Infrastructure (Lambdas, roles, rules, SNS, SQS)
+# 4. Infrastructure (Lambdas, HTTP API, roles, rules, SNS, SQS)
 npx sls remove --stage $STAGE
 ```
 
@@ -258,4 +289,7 @@ If you created a SageMaker Studio domain in step 7 and don't use it otherwise, y
 | Run fails at `MetricsBelowThreshold` | The model scored below the quality gate. Working as intended; this doesn't happen with the included data. |
 | No emails arrive | You didn't confirm the SNS subscription (step 4). Check your spam folder, or redeploy to get a new confirmation email. |
 | Approved, but the endpoint never appears | Check the `deployModel` Lambda logs in CloudWatch (`/aws/lambda/ml-training-pipeline-dev-deployModel`). |
+| `curl` returns `503` `model_not_deployed` | No model has been approved yet, or the endpoint is still `Creating`. Finish step 8 first. |
+| `curl` returns `502` `model_error` | The model can't score the input, usually a `model_year` outside 70–82 or an unknown `origin`. Details are in the CloudWatch log group `/aws/sagemaker/Endpoints/mpg-dev-serverless`. |
+| `curl` returns `{"message":"Not Found"}` | The URL is wrong. It must end in `/predict`, and you must use `POST`. |
 | `invoke-endpoint` returns `500 Internal Server Error` | Usually a missing or misspelled field in the request body (step 9). The details are in the CloudWatch log group `/aws/sagemaker/Endpoints/mpg-dev-serverless`. |

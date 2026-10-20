@@ -88,6 +88,12 @@
       <path d="M30 30 L16 50 L30 70 M70 30 L84 50 L70 70"/>
       <circle cx="50" cy="50" r="12"/><path d="M50 22 L50 38 M50 62 L50 78"/>
     </g>
+    <g id="glyph-apigw" fill="none" stroke="#fff" stroke-width="4.5" stroke-linejoin="round" stroke-linecap="round">
+      <rect x="34" y="18" width="32" height="64" rx="4"/>
+      <path d="M12 38 L28 38 M22 32 L28 38 L22 44 M12 62 L28 62 M22 56 L28 62 L22 68"/>
+      <path d="M72 38 L88 38 M82 32 L88 38 L82 44 M72 62 L88 62 M82 56 L88 62 L82 68"/>
+      <path d="M44 34 L56 34 M44 50 L56 50 M44 66 L56 66" stroke-width="3.5"/>
+    </g>
     <g id="glyph-cfn" fill="none" stroke="#fff" stroke-width="4.5" stroke-linejoin="round">
       <rect x="26" y="16" width="44" height="58" rx="3"/>
       <path d="M34 30 L60 30 M34 42 L60 42 M34 54 L52 54" stroke-width="3.5"/>
@@ -134,7 +140,7 @@
     <path d="M40 44 L28 56 L40 68 M76 44 L88 56 L76 68 M64 40 L52 72" stroke-width="4"/>
   </g>
   <text x="170" y="976" text-anchor="middle" class="name">Client app</text>
-  <text x="170" y="1000" text-anchor="middle" class="sub">(AWS SDK / CLI, IAM auth)</text>
+  <text x="170" y="1000" text-anchor="middle" class="sub">(HTTPS, no AWS credentials)</text>
 
   <!-- ===== Row A: trigger ===== -->
   <!-- S3 -->
@@ -220,6 +226,20 @@
   <text x="2140" y="714" text-anchor="end" class="sub">versions + metrics + status</text>
 
   <!-- ===== Row C: deployment + inference ===== -->
+  <!-- HTTP API -->
+  <rect x="472" y="852" width="96" height="96" rx="8" fill="url(#g-integ)"/>
+  <use href="#glyph-apigw" transform="translate(472,852) scale(0.96)"/>
+  <text x="520" y="980" text-anchor="middle" class="name">API Gateway</text>
+  <text x="520" y="1004" text-anchor="middle" class="sub">HTTP API</text>
+  <text x="520" y="1026" text-anchor="middle" class="sub">POST /predict</text>
+
+  <!-- predict Lambda -->
+  <rect x="772" y="852" width="96" height="96" rx="8" fill="url(#g-compute)"/>
+  <use href="#glyph-lambda" transform="translate(772,852) scale(0.96)"/>
+  <text x="820" y="980" text-anchor="middle" class="name">predict</text>
+  <text x="820" y="1004" text-anchor="middle" class="sub">Lambda</text>
+  <text x="820" y="1026" text-anchor="middle" class="sub">validates → 400 on bad input</text>
+
   <!-- Serverless endpoint -->
   <rect x="1042" y="852" width="96" height="96" rx="8" fill="url(#g-ml)"/>
   <use href="#glyph-endpoint" transform="translate(1042,852) scale(0.96)"/>
@@ -274,9 +294,13 @@
     <path d="M2158 900 L1704 900"/>
     <!-- deployModel -> endpoint -->
     <path d="M1598 900 L1144 900"/>
-    <!-- 9 client <-> endpoint -->
-    <path d="M240 884 L1036 884"/>
-    <path d="M1036 916 L240 916"/>
+    <!-- 9 client -> API -> predict -> endpoint, and back -->
+    <path d="M240 884 L466 884"/>
+    <path d="M572 884 L766 884"/>
+    <path d="M872 884 L1036 884"/>
+    <path d="M1036 916 L872 916"/>
+    <path d="M766 916 L572 916"/>
+    <path d="M466 916 L240 916"/>
   </g>
   <!-- data access (dashed, both directions) -->
   <path d="M574 282 L650 282 L650 470 L1390 470 L1390 436" fill="none" stroke="#1f63d8" stroke-width="2.5" stroke-dasharray="8 6" marker-start="url(#ah)" marker-end="url(#ah)"/>
@@ -303,8 +327,10 @@
   <text x="1930" y="888" text-anchor="middle" class="lbl">invoke</text>
   <text x="1370" y="872" text-anchor="middle" class="lbl2">CreateModel · EndpointConfig</text>
   <text x="1370" y="890" text-anchor="middle" class="lbl2">Create / UpdateEndpoint</text>
-  <text x="640" y="872" text-anchor="middle" class="lbl">InvokeEndpoint (JSON)</text>
-  <text x="640" y="942" text-anchor="middle" class="lbl2">{"predicted_mpg": [...]}</text>
+  <text x="298" y="872" text-anchor="middle" class="lbl">POST /predict</text>
+  <text x="298" y="942" text-anchor="middle" class="lbl2">predicted_mpg</text>
+  <text x="670" y="872" text-anchor="middle" class="lbl">invoke</text>
+  <text x="954" y="872" text-anchor="middle" class="lbl2">InvokeEndpoint</text>
 
   <!-- ===== Step badges ===== -->
   <g font-size="17" font-weight="700" fill="#fff" text-anchor="middle">
@@ -368,7 +394,7 @@
   <div class="card"><span class="badge" style="background:#1f63d8">8</span><h3>Deploy</h3>
     <p>The approval event invokes <code>deployModel</code>, which creates a model and serverless config, then creates or updates the endpoint with no downtime.</p></div>
   <div class="card"><span class="badge" style="background:#3f8624">9</span><h3>Inference</h3>
-    <p>Clients call InvokeEndpoint with JSON and get <code>predicted_mpg</code> back. The endpoint scales to zero, so it costs nothing while idle.</p></div>
+    <p>Clients <code>POST /predict</code> to the HTTP API. The <code>predict</code> Lambda validates the body, calls InvokeEndpoint and returns <code>predicted_mpg</code>. Everything scales to zero while idle.</p></div>
   <div class="card"><span class="badge" style="background:#4a5868">10</span><h3>Ops &amp; CI/CD</h3>
     <p>Failed events are retried, then parked in SQS. Logs go to CloudWatch. GitHub Actions (OIDC) runs <code>sls deploy</code> and <code>build_pipeline.py</code>.</p></div>
 </div>
