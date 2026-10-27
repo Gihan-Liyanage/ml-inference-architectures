@@ -10,9 +10,18 @@ A binary classifier that predicts whether a breast tumour is **malignant** or **
 
 **Batch inference:** uploading an unlabelled CSV to S3 starts a **Batch Transform job** that scores every row with the latest approved model and writes the predictions back to S3. There's no always-on endpoint. You get an email when the job finishes.
 
-The [notebook](notebooks/breast_cancer_classification.ipynb) holds the EDA and the model comparison behind the defaults.
+The [notebook](notebooks/breast_cancer_classification.ipynb) holds the EDA and the model comparison behind the defaults. It is self-contained: all its code is in the notebook, so it runs anywhere with `numpy`, `pandas`, `scikit-learn` and `matplotlib`.
+
+> **Want to try it?** [docs/run-end-to-end.pdf](docs/run-end-to-end.pdf) walks through the whole thing step by step, from installing the tools to scoring a batch file and cleaning up.
 
 ## Architecture
+
+![Architecture diagram](docs/architecture.png)
+
+<sub>Source: [docs/architecture.html](docs/architecture.html) (re-render instructions inside).</sub>
+
+<details>
+<summary>Text version</summary>
 
 ```
 TRAINING
@@ -48,6 +57,8 @@ s3://ml-batch-transform-<stage>-<account>/batch/output/<file>-<hash>/<name>.csv.
 Transform job Completed / Failed ─▶ SNS email
 ```
 
+</details>
+
 The pipeline steps and the batch jobs share one code bundle in [`pipeline/code/`](pipeline/code):
 
 | Step | Script | Input | Output |
@@ -57,7 +68,7 @@ The pipeline steps and the batch jobs share one code bundle in [`pipeline/code/`
 | Evaluate | `evaluate.py` | model + `data/test/test.csv` | `evaluation.json` (`binary_classification_metrics`: accuracy, precision, recall, F1, specificity, AUC, confusion matrix) |
 | Batch inference | `inference.py` | headerless CSV rows (30 features) | one `label,probability_malignant` line per row |
 
-`common.py` holds the column list, label encoding, cleaning, both model definitions and the metrics. The notebook imports it too, so the experiment, training and serving can't drift apart.
+`common.py` holds the column list, label encoding, cleaning, both model definitions and the metrics. The notebook keeps its own copy of these definitions so it can run on its own; `tests/test_notebook.py` fails if the copy and `common.py` drift apart.
 
 ### File formats
 
@@ -280,3 +291,4 @@ The suite makes no AWS calls. It covers:
 - Both Lambdas, with stubbed SageMaker and SNS calls: the approved-model lookup, idempotent job and model creation, the no-approved-model email, and job-name limits.
 - The compiled pipeline definition, generated offline with `moto`.
 - Joining simulated Batch Transform output back to the labels by id.
+- The notebook's own definitions (columns, data split, models, metrics, CSV scoring) match `common.py` and `inference.py`.
