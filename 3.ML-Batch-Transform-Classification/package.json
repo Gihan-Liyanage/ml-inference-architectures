@@ -1,0 +1,11 @@
+{
+  "name": "service-3.ml-batch-transform-classification",
+  "version": "1.0.0",
+  "private": true,
+  "author": "gihan liyanage",
+  "license": "MIT",
+  "description": "SageMaker training pipeline and Batch Transform inference for the breast cancer classifier",
+  "dependencies": {
+    "serverless": "^3.40.0"
+  }
+}

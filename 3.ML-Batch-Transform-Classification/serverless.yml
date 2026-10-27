@@ -1,0 +1,342 @@
+service: ml-batch-transform
+
+frameworkVersion: '3'
+
+custom:
+  # Account id keeps the name globally unique without edits.
+  dataBucketName: ${self:service}-${sls:stage}-${aws:accountId}
+  # Must match pipeline_name() / model_package_group_name() in pipeline/build_pipeline.py
+  pipelineName: bc-training-${sls:stage}
+  modelPackageGroupName: bc-classifier-${sls:stage}
+  # Prefix of every transform job and model start_transform creates; the notification rules match on it.
+  transformJobPrefix: bc-${sls:stage}-batch-
+  # Deployment gate (malignant = positive class). Passed to every execution, so changing them only needs `sls deploy`.
+  f1Threshold: '0.90'
+  recallThreshold: '0.90'
+  modelType: logistic_regression
+  transformInstanceType: ml.m5.large
+
+provider:
+  name: aws
+  runtime: python3.12
+  architecture: arm64
+  stage: dev
+  region: eu-west-1
+  timeout: 30
+
+  environment:
+    LOG_LEVEL: ${env:LOG_LEVEL, 'INFO'}
+
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action:
+            - sagemaker:StartPipelineExecution
+          Resource: arn:aws:sagemaker:${aws:region}:${aws:accountId}:pipeline/${self:custom.pipelineName}
+        - Effect: Allow
+          Action:
+            - sagemaker:ListModelPackages
+          Resource: '*'
+        - Effect: Allow
+          Action:
+            - sagemaker:DescribeModelPackage
+          Resource: arn:aws:sagemaker:${aws:region}:${aws:accountId}:model-package/${self:custom.modelPackageGroupName}/*
+        - Effect: Allow
+          Action:
+            - sagemaker:CreateModel
+            - sagemaker:CreateTransformJob
+          Resource:
+            - arn:aws:sagemaker:${aws:region}:${aws:accountId}:model/${self:custom.transformJobPrefix}*
+            - arn:aws:sagemaker:${aws:region}:${aws:accountId}:transform-job/${self:custom.transformJobPrefix}*
+        - Effect: Allow
+          Action:
+            - iam:PassRole
+          Resource: !GetAtt SageMakerExecutionRole.Arn
+          Condition:
+            StringEquals:
+              iam:PassedToService: sagemaker.amazonaws.com
+        - Effect: Allow
+          Action:
+            - sns:Publish
+          Resource: !Ref AlertsTopic
+        - Effect: Allow
+          Action:
+            - sqs:SendMessage
+          Resource: !GetAtt FailedEventsQueue.Arn
+
+package:
+  patterns:
+    - '!**'
+    - 'functions/**'
+    - '!**/__pycache__/**'
+
+functions:
+  startPipeline:
+    handler: functions/start_pipeline.handler
+    environment:
+      PIPELINE_NAME: ${self:custom.pipelineName}
+      F1_THRESHOLD: ${self:custom.f1Threshold}
+      RECALL_THRESHOLD: ${self:custom.recallThreshold}
+      MODEL_TYPE: ${self:custom.modelType}
+    destinations:
+      onFailure:
+        type: sqs
+        arn: !GetAtt FailedEventsQueue.Arn
+    events:
+      - eventBridge:
+          pattern:
+            source:
+              - aws.s3
+            detail-type:
+              - Object Created
+            detail:
+              bucket:
+                name:
+                  - ${self:custom.dataBucketName}
+              object:
+                key:
+                  - wildcard: data/train/*.csv
+          retryPolicy:
+            maximumEventAge: 3600
+            maximumRetryAttempts: 3
+          deadLetterQueueArn: !GetAtt FailedEventsQueue.Arn
+
+  startTransform:
+    handler: functions/start_transform.handler
+    environment:
+      MODEL_PACKAGE_GROUP_NAME: ${self:custom.modelPackageGroupName}
+      SAGEMAKER_EXECUTION_ROLE_ARN: !GetAtt SageMakerExecutionRole.Arn
+      JOB_PREFIX: ${self:custom.transformJobPrefix}
+      OUTPUT_PREFIX: batch/output
+      ALERTS_TOPIC_ARN: !Ref AlertsTopic
+      TRANSFORM_INSTANCE_TYPE: ${self:custom.transformInstanceType}
+      TRANSFORM_INSTANCE_COUNT: '1'
+      TRANSFORM_MAX_PAYLOAD_MB: '1'
+    destinations:
+      onFailure:
+        type: sqs
+        arn: !GetAtt FailedEventsQueue.Arn
+    events:
+      - eventBridge:
+          pattern:
+            source:
+              - aws.s3
+            detail-type:
+              - Object Created
+            detail:
+              bucket:
+                name:
+                  - ${self:custom.dataBucketName}
+              object:
+                key:
+                  - wildcard: batch/input/*.csv
+          retryPolicy:
+            maximumEventAge: 3600
+            maximumRetryAttempts: 3
+          deadLetterQueueArn: !GetAtt FailedEventsQueue.Arn
+
+resources:
+  Resources:
+    DataBucket:
+      Type: AWS::S3::Bucket
+      DeletionPolicy: Retain
+      Properties:
+        BucketName: ${self:custom.dataBucketName}
+        VersioningConfiguration:
+          Status: Enabled
+        NotificationConfiguration:
+          EventBridgeConfiguration:
+            EventBridgeEnabled: true
+        PublicAccessBlockConfiguration:
+          BlockPublicAcls: true
+          BlockPublicPolicy: true
+          IgnorePublicAcls: true
+          RestrictPublicBuckets: true
+
+    # Role assumed by the pipeline and every job/model it creates, including transform jobs.
+    SageMakerExecutionRole:
+      Type: AWS::IAM::Role
+      Properties:
+        RoleName: ${self:service}-${sls:stage}-sagemaker-${aws:region}
+        AssumeRolePolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Principal:
+                Service: sagemaker.amazonaws.com
+              Action: sts:AssumeRole
+        ManagedPolicyArns:
+          - arn:aws:iam::aws:policy/AmazonSageMakerFullAccess
+        Policies:
+          - PolicyName: data-bucket-access
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action:
+                    - s3:GetObject
+                    - s3:PutObject
+                    - s3:DeleteObject
+                    - s3:ListBucket
+                    - s3:GetBucketLocation
+                  Resource:
+                    - !GetAtt DataBucket.Arn
+                    - !Join ['', [!GetAtt DataBucket.Arn, '/*']]
+
+    FailedEventsQueue:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: ${self:service}-${sls:stage}-failed-events
+        MessageRetentionPeriod: 1209600
+
+    FailedEventsQueuePolicy:
+      Type: AWS::SQS::QueuePolicy
+      Properties:
+        Queues:
+          - !Ref FailedEventsQueue
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Principal:
+                Service: events.amazonaws.com
+              Action: sqs:SendMessage
+              Resource: !GetAtt FailedEventsQueue.Arn
+
+    AlertsTopic:
+      Type: AWS::SNS::Topic
+      Properties:
+        TopicName: ${self:service}-${sls:stage}-alerts
+
+    AlertsEmailSubscription:
+      Type: AWS::SNS::Subscription
+      Properties:
+        TopicArn: !Ref AlertsTopic
+        Protocol: email
+        Endpoint: ${param:alertEmail}
+
+    AlertsTopicPolicy:
+      Type: AWS::SNS::TopicPolicy
+      Properties:
+        Topics:
+          - !Ref AlertsTopic
+        PolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Principal:
+                Service: events.amazonaws.com
+              Action: sns:Publish
+              Resource: !Ref AlertsTopic
+
+    ApprovalPendingRule:
+      Type: AWS::Events::Rule
+      Properties:
+        Description: Email when a model version passes the gate and waits for approval
+        EventPattern:
+          source:
+            - aws.sagemaker
+          detail-type:
+            - SageMaker Model Package State Change
+          detail:
+            ModelPackageGroupName:
+              - ${self:custom.modelPackageGroupName}
+            ModelApprovalStatus:
+              - PendingManualApproval
+        Targets:
+          - Id: alerts
+            Arn: !Ref AlertsTopic
+            InputTransformer:
+              InputPathsMap:
+                version: $.detail.ModelPackageVersion
+                arn: $.detail.ModelPackageArn
+              InputTemplate: >-
+                "Model version <version> of ${self:custom.modelPackageGroupName} passed the metric gate and is waiting for approval.
+                Once approved, it scores every new file uploaded to s3://${self:custom.dataBucketName}/batch/input/.
+                Review its metrics in SageMaker Studio (Models > Model registry), then approve with:
+                aws sagemaker update-model-package --model-package-arn <arn> --model-approval-status Approved"
+
+    PipelineFailedRule:
+      Type: AWS::Events::Rule
+      Properties:
+        Description: Email when a training pipeline execution fails (including the metric gate)
+        EventPattern:
+          source:
+            - aws.sagemaker
+          detail-type:
+            - SageMaker Model Building Pipeline Execution Status Change
+          detail:
+            pipelineArn:
+              - arn:aws:sagemaker:${aws:region}:${aws:accountId}:pipeline/${self:custom.pipelineName}
+            currentPipelineExecutionStatus:
+              - Failed
+        Targets:
+          - Id: alerts
+            Arn: !Ref AlertsTopic
+            InputTransformer:
+              InputPathsMap:
+                name: $.detail.pipelineExecutionDisplayName
+                arn: $.detail.pipelineExecutionArn
+              InputTemplate: >-
+                "Training pipeline run <name> failed (a failed metric gate also lands here).
+                Inspect it with: aws sagemaker list-pipeline-execution-steps --pipeline-execution-arn <arn>"
+
+    TransformCompletedRule:
+      Type: AWS::Events::Rule
+      Properties:
+        Description: Email when a batch inference job finishes
+        EventPattern:
+          source:
+            - aws.sagemaker
+          detail-type:
+            - SageMaker Transform Job State Change
+          detail:
+            TransformJobName:
+              - prefix: ${self:custom.transformJobPrefix}
+            TransformJobStatus:
+              - Completed
+        Targets:
+          - Id: alerts
+            Arn: !Ref AlertsTopic
+            InputTransformer:
+              InputPathsMap:
+                name: $.detail.TransformJobName
+                output: $.detail.TransformOutput.S3OutputPath
+              InputTemplate: >-
+                "Batch inference job <name> completed. Predictions (id,label,probability_malignant per line): <output>"
+
+    TransformFailedRule:
+      Type: AWS::Events::Rule
+      Properties:
+        Description: Email when a batch inference job fails
+        EventPattern:
+          source:
+            - aws.sagemaker
+          detail-type:
+            - SageMaker Transform Job State Change
+          detail:
+            TransformJobName:
+              - prefix: ${self:custom.transformJobPrefix}
+            TransformJobStatus:
+              - Failed
+        Targets:
+          - Id: alerts
+            Arn: !Ref AlertsTopic
+            InputTransformer:
+              InputPathsMap:
+                name: $.detail.TransformJobName
+                reason: $.detail.FailureReason
+              InputTemplate: >-
+                "Batch inference job <name> failed: <reason>
+                Logs: CloudWatch log group /aws/sagemaker/TransformJobs, stream prefix <name>"
+
+  Outputs:
+    DataBucketName:
+      Value: !Ref DataBucket
+    SageMakerExecutionRoleArn:
+      Value: !GetAtt SageMakerExecutionRole.Arn
+    AlertsTopicArn:
+      Value: !Ref AlertsTopic
+    FailedEventsQueueUrl:
+      Value: !Ref FailedEventsQueue
